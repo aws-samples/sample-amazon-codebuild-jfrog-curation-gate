@@ -23,6 +23,7 @@ The sample application is intentionally trivial. The point is the pipeline.
 
 ```
 .
+├── build.sh                   # trigger: zip repo → S3 → start CodeBuild → wait
 ├── buildspec.yml              # CodeBuild entrypoint — wires the three phases
 ├── Dockerfile                 # pip install runs through the curated repo (secret mount)
 ├── requirements.txt           # happy-path deps (all pass Curation)
@@ -117,9 +118,27 @@ secrets-manager:
 
 ### Happy path (build passes)
 
-Push this repo to the source your CodeBuild project reads (CodeCommit, GitHub,
-or an S3 zip) and start a build. With the default `requirements.txt`, every
-dependency is approved and you should see:
+Point your CodeBuild project at the source it should read (S3, CodeCommit,
+GitHub, GitHub Enterprise, Bitbucket, or GitLab) and start a build.
+
+If the project uses an **S3** source, `build.sh` does it in one command. It
+zips the git-tracked files from your working tree, uploads the zip, starts the
+build with `IMAGE_TAG` set, and waits for the result:
+
+```bash
+export CB_BUCKET=<source-bucket>              # S3 bucket of the project source
+export CB_PROJECT=<codebuild-project>
+export CB_S3_KEY=curation-gate/source.zip     # must match the project's source key
+./build.sh demo-1                             # optional image tag
+```
+
+It exits 0 when the build succeeds and 1 otherwise. Your AWS credentials need
+`s3:PutObject` on the source key and `codebuild:StartBuild` and
+`codebuild:BatchGetBuilds` on the project. `build.sh` is the trigger only; the
+pipeline itself is the three phase scripts that CodeBuild runs.
+
+With the default `requirements.txt`, every dependency is approved and you
+should see:
 
 ```
 DOCKER BUILD SUCCESSFUL
@@ -136,6 +155,7 @@ Swap in the vulnerable manifest and start another build:
 
 ```bash
 cp requirements-broken.txt requirements.txt
+./build.sh blocked-1        # or start the build your usual way
 ```
 
 `pyyaml==5.3` (CVE-2020-14343, CVSS 9.8) trips a "Block Critical CVEs" policy.

@@ -1,0 +1,92 @@
+#!/bin/bash
+#
+# build.sh — package this repo, upload it to S3, and start the CodeBuild
+# project that runs the Curation gate (buildspec.yml).
+#
+# This is the TRIGGER for a build, run from your workstation. It is not one of
+# the pipeline phases; those are the scripts in scripts/, run by CodeBuild.
+#
+# Usage:
+#   CB_BUCKET=<bucket> CB_PROJECT=<project> ./build.sh [image-tag]
+#
+# Required environment:
+#   CB_BUCKET    S3 bucket your CodeBuild project uses as its source
+#   CB_PROJECT   CodeBuild project name
+# Optional environment:
+#   CB_S3_KEY    Object key of the source zip (default: curation-gate/source.zip)
+#                Must match the source location configured on the project.
+#   AWS_REGION   Region (default: AWS_DEFAULT_REGION, then us-east-1)
+#   AWS_PROFILE  Standard AWS CLI profile selection
+#
+# Only files tracked by git are packaged, taken from your working tree, so a
+# local edit such as `cp requirements-broken.txt requirements.txt` is included
+# while ignored and untracked files (local configs, logs) are not.
+#
+set -euo pipefail
+
+: "${CB_BUCKET:?set CB_BUCKET to the S3 bucket of your CodeBuild source}"
+: "${CB_PROJECT:?set CB_PROJECT to your CodeBuild project name}"
+CB_S3_KEY="${CB_S3_KEY:-curation-gate/source.zip}"
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+TAG="${1:-$(date +%Y%m%d-%H%M)}"
+
+cd "$(dirname "$0")"
+
+echo "Project: ${CB_PROJECT}"
+echo "Source:  s3://${CB_BUCKET}/${CB_S3_KEY}"
+echo "Tag:     ${TAG}"
+echo
+
+# --- Package tracked files ---------------------------------------------------
+TMPDIR_PKG=$(mktemp -d -t curation-gate-XXXXXX)
+trap 'rm -rf "$TMPDIR_PKG"' EXIT
+TMPZIP="${TMPDIR_PKG}/source.zip"
+
+echo "Packaging tracked files..."
+git ls-files -z | while IFS= read -r -d '' f; do
+  [ -e "$f" ] && printf '%s\n' "$f"   # skip tracked files deleted locally
+done | zip -q "$TMPZIP" -@
+echo "  $(du -h "$TMPZIP" | cut -f1) packaged"
+
+# --- Upload ------------------------------------------------------------------
+echo "Uploading to S3..."
+aws s3 cp "$TMPZIP" "s3://${CB_BUCKET}/${CB_S3_KEY}" --region "$REGION" --quiet
+echo "  Uploaded"
+
+# --- Start the build ---------------------------------------------------------
+echo "Starting CodeBuild..."
+BUILD_ID=$(aws codebuild start-build \
+  --project-name "$CB_PROJECT" --region "$REGION" \
+  --environment-variables-override "name=IMAGE_TAG,value=${TAG},type=PLAINTEXT" \
+  --query 'build.id' --output text)
+echo "  Build ID: ${BUILD_ID}"
+
+# --- Wait for the result -----------------------------------------------------
+echo "Waiting for build..."
+LAST_PHASE=""
+while true; do
+  read -r STATUS PHASE < <(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+    --region "$REGION" --query 'builds[0].[buildStatus,currentPhase]' --output text)
+
+  if [ "$STATUS" = "IN_PROGRESS" ]; then
+    if [ "$PHASE" != "$LAST_PHASE" ]; then
+      echo "  ${PHASE}"
+      LAST_PHASE="$PHASE"
+    fi
+    sleep 15
+    continue
+  fi
+
+  LOGS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" --region "$REGION" \
+    --query 'builds[0].logs.deepLink' --output text 2>/dev/null || true)
+  echo
+  if [ "$STATUS" = "SUCCEEDED" ]; then
+    echo "BUILD SUCCEEDED — image tag ${TAG} pushed to ECR"
+  else
+    echo "BUILD ${STATUS} — no image pushed. See the post_build output for the reason."
+  fi
+  if [ -n "$LOGS" ] && [ "$LOGS" != "None" ]; then
+    echo "Logs: ${LOGS}"
+  fi
+  if [ "$STATUS" = "SUCCEEDED" ]; then exit 0; else exit 1; fi
+done
