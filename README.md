@@ -27,7 +27,7 @@ realistic to evaluate. The point of the sample is the pipeline, not the agent.
 
 ```
 .
-├── build.sh                   # trigger: zip repo → S3 → start CodeBuild → wait
+├── build.sh                   # trigger: zip repo → S3 → start CodeBuild
 ├── buildspec.yml              # CodeBuild entrypoint — wires the three phases
 ├── Dockerfile                 # pip install runs through the curated repo (secret mount)
 ├── .dockerignore              # keeps pipeline files out of the image
@@ -129,26 +129,38 @@ Point your CodeBuild project at the source it should read (S3, CodeCommit,
 GitHub, GitHub Enterprise, Bitbucket, or GitLab) and start a build.
 
 If the project uses an **S3** source, `build.sh` does it in one command. It
-zips the git-tracked files from your working tree, uploads the zip, starts the
-build with `IMAGE_TAG` set, and waits for the result:
+zips the git-tracked files, uploads the zip, and starts the build with
+`IMAGE_TAG` set.
+
+Put your values in `build.local.env` next to `build.sh` (git ignores it):
 
 ```bash
-export CB_BUCKET=<source-bucket>              # S3 bucket of the project source
-export CB_PROJECT=<codebuild-project>
-export CB_S3_KEY=curation-gate/source.zip     # must match the project's source key
-./build.sh demo-1                             # optional image tag
-./build.sh --fail                             # blocked path (see below)
+AWS_PROFILE="default"
+BUCKET="<codebuild-source-bucket>"     # S3 source of the CodeBuild project
+S3_KEY="curation-gate/source.zip"      # must match the project's source key
+PROJECT="<codebuild-project>"
+REGION="us-east-1"
+
+# Filled into the uploaded copy of buildspec.yml; the tracked file keeps
+# its placeholders
+JFROG_HOST="yourcompany.jfrog.io"
+JFROG_REPO="curated-pypi"
+ECR_REPO="curated-sample"
+JFROG_SECRET_ID="your-secret-name"
 ```
 
-You can keep these settings in a git-ignored `build.local.env`, which
-`build.sh` loads automatically. It can also set `JFROG_HOST`, `JFROG_REPO`,
-`ECR_REPO`, and `JFROG_SECRET_ID`; `build.sh` fills them into the uploaded copy
-of `buildspec.yml`, so the tracked file keeps its placeholders.
+Then:
 
-It exits 0 when the build succeeds and 1 otherwise. Your AWS credentials need
-`s3:PutObject` on the source key and `codebuild:StartBuild` and
-`codebuild:BatchGetBuilds` on the project. `build.sh` is the trigger only; the
-pipeline itself is the three phase scripts that CodeBuild runs.
+```bash
+./build.sh              # happy path
+./build.sh break        # blocked path (see below); --break, fail, --fail also work
+./build.sh safe demo-1  # happy path with image tag demo-1
+```
+
+It prints the build ID and a console link. Your AWS credentials need
+`s3:PutObject` on the source key, `codebuild:StartBuild` on the project, and
+`sts:GetCallerIdentity`. `build.sh` is the trigger only; the pipeline itself is
+the three phase scripts that CodeBuild runs.
 
 With the default `requirements.txt`, every dependency is approved and you
 should see:
@@ -167,10 +179,10 @@ The image lands in ECR.
 Start a build with the vulnerable manifest:
 
 ```bash
-./build.sh --fail
+./build.sh break
 ```
 
-`build.sh --fail` uploads `requirements-broken.txt` as `requirements.txt`
+`build.sh break` uploads `requirements-broken.txt` as `requirements.txt`
 without changing your working tree. Without `build.sh`, run
 `cp requirements-broken.txt requirements.txt` and start a build your usual way.
 

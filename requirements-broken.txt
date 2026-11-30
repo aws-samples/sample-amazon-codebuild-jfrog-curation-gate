@@ -6,7 +6,7 @@
 # build fails, and post-build.sh reports the policy and skips the push.
 #
 # To run the blocked demo:
-#   ./build.sh --fail
+#   ./build.sh break
 # build.sh uploads this file as requirements.txt; your working tree is not
 # changed. (Without build.sh: cp requirements-broken.txt requirements.txt,
 # start a build, then `git checkout requirements.txt`.)
