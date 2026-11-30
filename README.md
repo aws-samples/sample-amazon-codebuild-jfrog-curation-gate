@@ -195,11 +195,16 @@ JFrog returns 403, the build fails, and `post-build.sh` reports the reason:
 ============================================
 BLOCKED BY JFROG CURATION
 ============================================
-  Package: pyyaml==5.3
-  Policy:    Block Critical CVEs
-  Condition: CVE with CVSS score of 9 or above
-  Category:  security
-  ...
+  Package:        PyYAML==5.3
+  Policy:         Block Critical CVEs
+  Condition:      CVE with CVSS score of 9 or above
+  Category:       security
+  Vulnerabilities:
+    - CVE-2020-14343 ...
+  Remediation:
+    <compliant version recommended by curation-audit>
+
+  Audit log:      https://<jfrog-host>/ui/admin/curation/audit
 ============================================
 PIPELINE FAILED — SKIPPING REGISTRY PUSH
 ============================================

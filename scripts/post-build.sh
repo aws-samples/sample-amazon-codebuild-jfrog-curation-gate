@@ -95,33 +95,94 @@ else
     *)
       PKG_NAME=""; PKG_VERSION="" ;;
   esac
-  # PyPI name normalization: lowercase, runs of . _ - become a single -.
-  PKG_NAME=$(echo "$PKG_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[._-]+/-/g')
+  # The file name keeps the canonical spelling (e.g. PyYAML); pip and the
+  # audit API may use the normalized one (pyyaml). Try both.
+  CANONICAL_NAME="$PKG_NAME"
+  NORMALIZED_NAME=$(echo "$PKG_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[._-]+/-/g')
 
-  echo "  Package: ${PKG_NAME:-unknown}==${PKG_VERSION:-unknown}"
+  echo "  Package:        ${CANONICAL_NAME:-unknown}==${PKG_VERSION:-unknown}"
   if [ -z "$PKG_NAME" ]; then
     echo "  403 from the curated repo:"
     echo "    ${BLOCK_LINE}"
   fi
 
+  set +e
   # 2. Ask the Curation audit API which policy fired.
   #    Returns policy name, matched condition, and category.
-  if [ -n "${PKG_NAME}" ]; then
-    jf api "/xray/api/v1/curation/audit/packages?package_name=${PKG_NAME}&package_version=${PKG_VERSION}&num_of_rows=1" 2>/dev/null \
-      | jq -r '.data[]?.policies[]? |
-          "  Policy:    \(.policy_name)\n  Condition: \(.condition_name)\n  Category:  \(.condition_category)"' \
-      || echo "  (audit API returned no policy detail)"
-  fi
+  AUDIT_RESULT=""
+  for TRY_NAME in "$CANONICAL_NAME" "$NORMALIZED_NAME"; do
+    if [ -n "$TRY_NAME" ] && [ -z "$AUDIT_RESULT" ]; then
+      AUDIT_JSON=$(jf api "/xray/api/v1/curation/audit/packages?package_name=${TRY_NAME}&package_version=${PKG_VERSION}&num_of_rows=1" 2>/dev/null || echo "{}")
+      AUDIT_RESULT=$(echo "$AUDIT_JSON" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+for event in (data.get("data") or []):
+    for p in event.get("policies") or []:
+        if p.get("policy_name"):        print("  Policy:         " + p["policy_name"])
+        if p.get("condition_name"):     print("  Condition:      " + p["condition_name"])
+        if p.get("condition_category"): print("  Category:       " + p["condition_category"])
+' 2>/dev/null)
+    fi
+  done
 
-  # 3. Ask curation-audit for CVE IDs and a compliant recommendation.
-  #    Requires "pass-through for Curation audit" enabled on the remote repo.
-  if [ -n "${PKG_NAME}" ] && [ -n "${PKG_VERSION}" ]; then
-    echo "${PKG_NAME}==${PKG_VERSION}" > /tmp/blocked-pkg.txt
-    jf curation-audit --requirements-file=/tmp/blocked-pkg.txt --format=json 2>/dev/null \
-      | jq -r '.[0].policies[]? | "  \(.explanation)\n  Recommendation: \(.recommendation)"' \
-      || echo "  (curation-audit returned no CVE detail — is pass-through enabled?)"
+  # 3. Ask curation-audit for the vulnerabilities and a compliant version
+  #    (remediation). Needs "pass-through for Curation audit" on the remote
+  #    repo. It reads the pip resolver config that setup.sh wrote to the
+  #    working directory, and may print log text before the JSON.
+  CVE_RESULT=""
+  if [ -n "$PKG_NAME" ] && [ -n "$PKG_VERSION" ]; then
+    echo "${NORMALIZED_NAME}==${PKG_VERSION}" > /tmp/blocked-pkg.txt
+    CA_OUTPUT=$(jf curation-audit --requirements-file=/tmp/blocked-pkg.txt \
+                  --format=json --working-dirs=. 2>/dev/null || true)
+    CVE_RESULT=$(echo "$CA_OUTPUT" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+data = None
+# Skip any log text: parse from the first "[" that starts valid JSON.
+i = raw.find("[")
+while i != -1 and data is None:
+    try:
+        data = json.JSONDecoder().raw_decode(raw[i:])[0]
+    except ValueError:
+        i = raw.find("[", i + 1)
+if not isinstance(data, list):
+    sys.exit(0)
+for pkg in data:
+    for policy in pkg.get("policies") or []:
+        explanation = (policy.get("explanation") or "").strip()
+        recommendation = (policy.get("recommendation") or "").strip()
+        if explanation:
+            print("  Vulnerabilities:")
+            for line in explanation.splitlines():
+                if line.strip():
+                    print("    - " + line.strip())
+        if recommendation:
+            print("  Remediation:")
+            for line in recommendation.splitlines():
+                if line.strip():
+                    print("    " + line.strip())
+' 2>/dev/null)
     rm -f /tmp/blocked-pkg.txt
   fi
+  set -e
+
+  # 4. Print what we found.
+  [ -n "$AUDIT_RESULT" ] && echo "$AUDIT_RESULT"
+  [ -n "$CVE_RESULT" ] && echo "$CVE_RESULT"
+  if [ -z "$AUDIT_RESULT" ] && [ -z "$CVE_RESULT" ]; then
+    echo "  Reason:         Blocked by JFrog Curation policy (HTTP 403)"
+  fi
+  if [ -z "$CVE_RESULT" ]; then
+    echo "  Remediation:    pin a version your Curation policies allow in"
+    echo "                  requirements.txt (curation-audit gave no recommendation;"
+    echo "                  enable \"pass-through for Curation audit\" for one)"
+  fi
+  echo ""
+  echo "  Audit log:      https://${JFROG_HOST}/ui/admin/curation/audit"
+  echo ""
 
   echo "============================================"
   echo "PIPELINE FAILED — SKIPPING REGISTRY PUSH"
