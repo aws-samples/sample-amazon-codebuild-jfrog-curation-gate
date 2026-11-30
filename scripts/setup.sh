@@ -2,14 +2,20 @@
 #
 # Pre-build phase.
 #
+# 0. Fail closed if the curated JFrog configuration is missing or invalid.
 # 1. Install the JFrog CLI.
 # 2. Authenticate to JFrog and to the container registries.
-# 3. Point pip at the curated JFrog repository so EVERY pip install
-#    (including the ones inside the Docker build) is gated by Curation.
+# 3. Point pip at the curated JFrog repository so pip on the build host is
+#    gated by Curation. (The pip install inside the Docker build gets its own
+#    curated config from docker-build.sh as a BuildKit secret.)
 #
 set -euo pipefail
 
 echo "=== STEP 1: pre-build setup ==="
+
+# --- Fail closed on missing/placeholder configuration ------------------------
+source "$(dirname "$0")/curated-config.sh"
+require_curated_config
 
 # --- Install the JFrog CLI --------------------------------------------------
 curl -fL https://install-cli.jfrog.io | sh
@@ -45,8 +51,8 @@ echo "JFrog Docker login successful"
 # --- Share derived values with later phases ---------------------------------
 # Each `bash ./scripts/*.sh` runs in its own subshell, so exported vars do NOT
 # survive to the next phase. Write them to a file that later scripts source.
+# Only non-secret values go here; the token stays in the Secrets Manager env.
 cat > /tmp/build-env.sh <<EOF
-export PIP_PROXY="https://${JFROG_USER}:${JFROG_TOKEN}@${JFROG_HOST}/artifactory/api/pypi/${JFROG_REPO}/simple"
 export ECR_URI="${ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/${ECR_REPO}"
 EOF
 echo "Wrote /tmp/build-env.sh for later phases"

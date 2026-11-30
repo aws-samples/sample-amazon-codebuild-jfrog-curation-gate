@@ -7,12 +7,28 @@
 #             (policy + condition + CVE IDs), then fail the pipeline so
 #             nothing ships.
 #
+# Push only if BOTH are true (fail closed):
+#   - CodeBuild reports every earlier phase succeeded, and
+#   - docker-build.sh left its pass marker, which it writes only after a
+#     curated build with validated configuration succeeded.
+#
 set -e
+
+if [ ! -f /tmp/build-env.sh ] || [ ! -f /tmp/docker-build.log ]; then
+  # pre_build failed (for example, missing curated configuration), so the
+  # Docker build never ran. Nothing exists to push.
+  echo "============================================"
+  echo "BUILD DID NOT RUN — SETUP OR CONFIGURATION FAILED"
+  echo "See the pre_build phase output for the reason."
+  echo "PIPELINE FAILED — SKIPPING REGISTRY PUSH"
+  echo "============================================"
+  exit 1
+fi
 
 # Pick up ECR_URI computed in the pre-build phase.
 source /tmp/build-env.sh
 
-if [ "${CODEBUILD_BUILD_SUCCEEDING:-1}" = "1" ]; then
+if [ "${CODEBUILD_BUILD_SUCCEEDING:-0}" = "1" ] && [ -f /tmp/curated-build-passed ]; then
   # ==========================================================================
   # HAPPY PATH — every dependency was approved by Curation
   # ==========================================================================
