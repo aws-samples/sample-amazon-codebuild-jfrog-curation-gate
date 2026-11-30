@@ -82,7 +82,7 @@ watchdog==6.0.0
 websockets==16.1.1
 wrapt==2.2.2
 python-dotenv==1.2.2
-pyjwt==2.13.0
+pyjwt==2.15.0
 cffi==2.1.0
 pycparser==3.0
 cryptography==49.0.0
