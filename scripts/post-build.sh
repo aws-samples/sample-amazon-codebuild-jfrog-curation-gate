@@ -46,6 +46,32 @@ if [ "${CODEBUILD_BUILD_SUCCEEDING:-0}" = "1" ] && [ -f /tmp/curated-build-passe
   echo "PIPELINE COMPLETE — ${ECR_URI}:${IMAGE_TAG}"
 
 else
+  LOG=/tmp/docker-build.log
+
+  # Was this a Curation block? pip reports a 403 from the curated repo, e.g.
+  #   ERROR: HTTP error 403 while getting https://.../PyYAML-5.3.tar.gz#sha256=...
+  #   ERROR: ... HTTP Error 403: Forbidden for url: https://.../pkg-1.0-py3-none-any.whl
+  BLOCK_LINE=$(grep -m1 -E 'HTTP [Ee]rror 403' "$LOG" 2>/dev/null || true)
+
+  if [ -z "$BLOCK_LINE" ]; then
+    # ========================================================================
+    # FAILED, NOT BY CURATION — show the actual error instead of guessing
+    # ========================================================================
+    echo "============================================"
+    echo "BUILD FAILED — NOT A CURATION BLOCK"
+    echo "============================================"
+    echo "  Reason (from the build output):"
+    REASON=$(grep -E '(^|[[:space:]])(ERROR|Error|error)[: ]' "$LOG" 2>/dev/null | tail -n 10 || true)
+    if [ -z "$REASON" ]; then
+      REASON=$(tail -n 15 "$LOG" 2>/dev/null || true)
+    fi
+    printf '%s\n' "${REASON:-  (no build output captured)}" | sed 's/^/    /'
+    echo "============================================"
+    echo "PIPELINE FAILED — SKIPPING REGISTRY PUSH"
+    echo "============================================"
+    exit 1
+  fi
+
   # ==========================================================================
   # BLOCKED PATH — Curation rejected a package; explain why, then fail
   # ==========================================================================
@@ -53,15 +79,30 @@ else
   echo "BLOCKED BY JFROG CURATION"
   echo "============================================"
 
-  # 1. Extract the offending package + version from pip's 403 in the build log.
-  #    pip names the package in the failing URL, e.g.
-  #    .../packages/.../<name>-<version>.tar.gz
-  BLOCKED_PKG=$(grep -oP "HTTP error 403 while getting .*/packages/.*/\K[^/]+(?=#)" \
-                  /tmp/docker-build.log 2>/dev/null | head -1 || true)
-  PKG_NAME=$(echo "$BLOCKED_PKG" | sed 's/[-=<>!].*//')
-  PKG_VERSION=$(echo "$BLOCKED_PKG" | grep -oP '[-=]{1,3}\K[0-9][^,; ]*' 2>/dev/null | head -1 || true)
+  # 1. Extract the offending package + version from the file name in the 403
+  #    URL. sdist: <name>-<version>.tar.gz   wheel: <name>-<version>-<tags>.whl
+  BLOCKED_FILE=$(printf '%s\n' "$BLOCK_LINE" \
+                   | grep -oE 'https?://[^[:space:]]+' | head -1 \
+                   | sed -E 's/[#?].*$//; s#.*/##' || true)
+  case "$BLOCKED_FILE" in
+    *.whl)
+      PKG_NAME=$(echo "$BLOCKED_FILE" | cut -d- -f1)
+      PKG_VERSION=$(echo "$BLOCKED_FILE" | cut -d- -f2) ;;
+    *.tar.gz|*.zip|*.tar.bz2)
+      BASE=$(echo "$BLOCKED_FILE" | sed -E 's/\.(tar\.gz|tar\.bz2|zip)$//')
+      PKG_NAME="${BASE%-*}"
+      PKG_VERSION="${BASE##*-}" ;;
+    *)
+      PKG_NAME=""; PKG_VERSION="" ;;
+  esac
+  # PyPI name normalization: lowercase, runs of . _ - become a single -.
+  PKG_NAME=$(echo "$PKG_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[._-]+/-/g')
 
   echo "  Package: ${PKG_NAME:-unknown}==${PKG_VERSION:-unknown}"
+  if [ -z "$PKG_NAME" ]; then
+    echo "  403 from the curated repo:"
+    echo "    ${BLOCK_LINE}"
+  fi
 
   # 2. Ask the Curation audit API which policy fired.
   #    Returns policy name, matched condition, and category.

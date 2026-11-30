@@ -6,9 +6,10 @@
 # build fails, and post-build.sh reports the policy and skips the push.
 #
 # To run the blocked demo:
-#   cp requirements-broken.txt requirements.txt
-#   ./build.sh blocked-1
-# Then restore the happy path with:  git checkout requirements.txt
+#   ./build.sh --fail
+# build.sh uploads this file as requirements.txt; your working tree is not
+# changed. (Without build.sh: cp requirements-broken.txt requirements.txt,
+# start a build, then `git checkout requirements.txt`.)
 #
 # Adjust the pin to whatever your own Curation policies block.
 #

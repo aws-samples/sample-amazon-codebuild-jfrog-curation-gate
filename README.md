@@ -137,7 +137,13 @@ export CB_BUCKET=<source-bucket>              # S3 bucket of the project source
 export CB_PROJECT=<codebuild-project>
 export CB_S3_KEY=curation-gate/source.zip     # must match the project's source key
 ./build.sh demo-1                             # optional image tag
+./build.sh --fail                             # blocked path (see below)
 ```
+
+You can keep these settings in a git-ignored `build.local.env`, which
+`build.sh` loads automatically. It can also set `JFROG_HOST`, `JFROG_REPO`,
+`ECR_REPO`, and `JFROG_SECRET_ID`; `build.sh` fills them into the uploaded copy
+of `buildspec.yml`, so the tracked file keeps its placeholders.
 
 It exits 0 when the build succeeds and 1 otherwise. Your AWS credentials need
 `s3:PutObject` on the source key and `codebuild:StartBuild` and
@@ -158,12 +164,15 @@ The image lands in ECR.
 
 ### Blocked path (build fails at the gate)
 
-Swap in the vulnerable manifest and start another build:
+Start a build with the vulnerable manifest:
 
 ```bash
-cp requirements-broken.txt requirements.txt
-./build.sh blocked-1        # or start the build your usual way
+./build.sh --fail
 ```
+
+`build.sh --fail` uploads `requirements-broken.txt` as `requirements.txt`
+without changing your working tree. Without `build.sh`, run
+`cp requirements-broken.txt requirements.txt` and start a build your usual way.
 
 `requirements-broken.txt` is identical to `requirements.txt` except for one
 line: `pyyaml==5.3` (CVE-2020-14343, CVSS 9.8), which trips a "Block Critical
@@ -184,8 +193,20 @@ PIPELINE FAILED — SKIPPING REGISTRY PUSH
 ============================================
 ```
 
-No image is pushed. Run `git checkout requirements.txt` to go back to the
-happy path.
+No image is pushed. If you copied the file by hand, run
+`git checkout requirements.txt` to go back to the happy path.
+
+If the build fails for a reason other than a Curation block (for example a
+Dockerfile error or an invalid tag), `post-build.sh` says so and prints the
+error lines from the build output instead:
+
+```
+============================================
+BUILD FAILED — NOT A CURATION BLOCK
+============================================
+  Reason (from the build output):
+    ERROR: failed to build: ...
+```
 
 ### Missing configuration (build refuses to run)
 

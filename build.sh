@@ -7,7 +7,18 @@
 # the pipeline phases; those are the scripts in scripts/, run by CodeBuild.
 #
 # Usage:
-#   CB_BUCKET=<bucket> CB_PROJECT=<project> ./build.sh [image-tag]
+#   ./build.sh [--fail] [image-tag]
+#
+#   (no flag)  Happy path: build with requirements.txt.
+#   --fail     Blocked path: upload requirements-broken.txt AS requirements.txt
+#              (pyyaml 5.3), so Curation blocks the build. Your working tree is
+#              not changed. Aliases: --break, fail, break.
+#   image-tag  Optional; defaults to <yyyymmdd-hhmm> (fail-<...> with --fail).
+#
+# Example:
+#   ./build.sh                 # happy path
+#   ./build.sh --fail          # blocked path
+#   ./build.sh demo-1          # happy path, tag demo-1
 #
 # Required environment:
 #   CB_BUCKET    S3 bucket your CodeBuild project uses as its source
@@ -49,11 +60,33 @@ fi
 : "${CB_PROJECT:?set CB_PROJECT to your CodeBuild project name}"
 CB_S3_KEY="${CB_S3_KEY:-curation-gate/source.zip}"
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
-TAG="${1:-$(date +%Y%m%d-%H%M)}"
+MODE=safe
+case "${1:-}" in
+  --fail|--break|fail|break) MODE=fail; shift ;;
+  --safe|safe) shift ;;
+  -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  -*) echo "Unknown option: $1 (use --fail, or --help)" >&2; exit 1 ;;
+esac
+
+if [ "$MODE" = fail ]; then
+  TAG="${1:-fail-$(date +%Y%m%d-%H%M)}"
+else
+  TAG="${1:-$(date +%Y%m%d-%H%M)}"
+fi
+# Docker tag rules: [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}
+if ! [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+  echo "Invalid image tag: '${TAG}' (letters, digits, _ . -; not starting with . or -)" >&2
+  exit 1
+fi
 
 echo "Project: ${CB_PROJECT}"
 echo "Source:  s3://${CB_BUCKET}/${CB_S3_KEY}"
 echo "Tag:     ${TAG}"
+if [ "$MODE" = fail ]; then
+  echo "Mode:    BLOCKED PATH (requirements-broken.txt uploaded as requirements.txt)"
+else
+  echo "Mode:    happy path"
+fi
 echo
 
 # --- Package tracked files ---------------------------------------------------
@@ -92,7 +125,12 @@ if LEFT=$(grep -oE '"<[a-z-]+>' "$STAGE/buildspec.yml" | sort -u | tr -d '"' | t
   echo "Set them in build.local.env (see the list at the top of build.sh)." >&2
   exit 1
 fi
-(cd "$STAGE" && zip -q "$TMPZIP" buildspec.yml)
+if [ "$MODE" = fail ]; then
+  cp requirements-broken.txt "$STAGE/requirements.txt"
+  (cd "$STAGE" && zip -q "$TMPZIP" buildspec.yml requirements.txt)
+else
+  (cd "$STAGE" && zip -q "$TMPZIP" buildspec.yml)
+fi
 echo "  $(du -h "$TMPZIP" | cut -f1) packaged"
 
 # --- Upload ------------------------------------------------------------------
