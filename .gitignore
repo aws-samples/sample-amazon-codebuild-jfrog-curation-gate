@@ -38,3 +38,5 @@ blocked-pkg.txt
 
 # draw.io editable diagram source
 *.drawio
+# Local build.sh settings (bucket, project, profile)
+build.local.env

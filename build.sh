@@ -18,19 +18,28 @@
 #   AWS_REGION   Region (default: AWS_DEFAULT_REGION, then us-east-1)
 #   AWS_PROFILE  Standard AWS CLI profile selection
 #
+# Put these in build.local.env (git-ignored) to avoid typing them each time;
+# build.sh loads that file if it exists.
+#
 # Only files tracked by git are packaged, taken from your working tree, so a
 # local edit such as `cp requirements-broken.txt requirements.txt` is included
 # while ignored and untracked files (local configs, logs) are not.
 #
 set -euo pipefail
 
+cd "$(dirname "$0")"
+
+# Optional local settings (git-ignored). See build.local.env.
+if [ -f build.local.env ]; then
+  # shellcheck source=/dev/null
+  source build.local.env
+fi
+
 : "${CB_BUCKET:?set CB_BUCKET to the S3 bucket of your CodeBuild source}"
 : "${CB_PROJECT:?set CB_PROJECT to your CodeBuild project name}"
 CB_S3_KEY="${CB_S3_KEY:-curation-gate/source.zip}"
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
 TAG="${1:-$(date +%Y%m%d-%H%M)}"
-
-cd "$(dirname "$0")"
 
 echo "Project: ${CB_PROJECT}"
 echo "Source:  s3://${CB_BUCKET}/${CB_S3_KEY}"
