@@ -1,7 +1,8 @@
 # Securing Every Dependency: JFrog Curation in an AWS CodeBuild Pipeline
 
-A minimal, runnable companion to the blog post. It shows how to gate a
-container build on **JFrog Curation** so that a package with a blocked policy
+A runnable companion to the AWS DevOps Blog post *Enforcing zero-trust
+dependency policies in AWS CodeBuild with JFrog Curation*. It shows how to gate
+a container build on **JFrog Curation** so that a package with a blocked policy
 violation (a critical CVE, an immature release, a disallowed license, …) fails
 the build *before* an image is ever pushed to a registry.
 
@@ -15,7 +16,10 @@ The security control is three things:
 3. **Gate the push** — publish the image only when the curated build (and
    therefore Curation) succeeded.
 
-The sample application is intentionally trivial. The point is the pipeline.
+The application being built is a small but real AI agent, the **Restaurant
+Finder Agent** (see [The sample application](#the-sample-application)). Its
+dependency tree of about 60 pinned Python packages gives Curation something
+realistic to evaluate. The point of the sample is the pipeline, not the agent.
 
 ![Architecture](architecture.png)
 
@@ -26,9 +30,12 @@ The sample application is intentionally trivial. The point is the pipeline.
 ├── build.sh                   # trigger: zip repo → S3 → start CodeBuild → wait
 ├── buildspec.yml              # CodeBuild entrypoint — wires the three phases
 ├── Dockerfile                 # pip install runs through the curated repo (secret mount)
-├── requirements.txt           # happy-path deps (all pass Curation)
-├── requirements-broken.txt    # blocked-path deps (pyyaml 5.3, CVE-2020-14343)
-├── app.py                     # trivial sample app so the image runs
+├── .dockerignore              # keeps pipeline files out of the image
+├── requirements.txt           # happy-path deps, the real app's pinned set
+├── requirements-broken.txt    # same set with pyyaml 5.3 (CVE-2020-14343)
+├── app.py                     # sample app: HTTP API, the container entry point
+├── main.py                    # sample app: interactive CLI chat
+├── restaurant_agent/          # sample app: Strands agent and its tools
 ├── architecture.png/.drawio   # the diagram above (editable source)
 └── scripts/
     ├── curated-config.sh      # shared: fail-closed config check, log redaction
@@ -158,7 +165,9 @@ cp requirements-broken.txt requirements.txt
 ./build.sh blocked-1        # or start the build your usual way
 ```
 
-`pyyaml==5.3` (CVE-2020-14343, CVSS 9.8) trips a "Block Critical CVEs" policy.
+`requirements-broken.txt` is identical to `requirements.txt` except for one
+line: `pyyaml==5.3` (CVE-2020-14343, CVSS 9.8), which trips a "Block Critical
+CVEs" policy.
 JFrog returns 403, the build fails, and `post-build.sh` reports the reason:
 
 ```
@@ -175,7 +184,8 @@ PIPELINE FAILED — SKIPPING REGISTRY PUSH
 ============================================
 ```
 
-No image is pushed. Restore `requirements.txt` to go back to the happy path.
+No image is pushed. Run `git checkout requirements.txt` to go back to the
+happy path.
 
 ### Missing configuration (build refuses to run)
 
@@ -220,22 +230,91 @@ printf '[global]\nindex-url = https://pypi.org/simple\n' \
 DOCKER_BUILDKIT=1 docker build \
   --secret id=pipconf,src="$HOME/.config/curation-sample/pip.local.conf" \
   -t curated-sample:local .
-docker run --rm -p 8080:8080 curated-sample:local
-# GET http://localhost:8080/  ->  {"status":"ok",...}
+docker run --rm -p 127.0.0.1:8080:8080 curated-sample:local
+curl -s localhost:8080/health   # {"status":"healthy",...}
 ```
+
+To use `/chat` from the container, pass AWS credentials with Amazon Bedrock
+access, for example
+`-e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN`.
 
 This local path is separate from the CI path: it is not run by
 `buildspec.yml`, it uses a local tag, and nothing pushes it. Do not push a
 locally built image. Only the CI build, with validated curated configuration,
 is publishable.
 
-The app binds to `0.0.0.0` by default so the published container port is
-reachable. Override the bind address or port with the `APP_HOST` / `APP_PORT`
+The app binds to `0.0.0.0` inside the container by default so the published
+port is reachable; the `-p 127.0.0.1:...` mapping keeps it on your machine. Override the bind address or port with the `APP_HOST` / `APP_PORT`
 environment variables (e.g. `APP_HOST=127.0.0.1` for a loopback-only bind).
 
 Note: a local build pointed at public PyPI does **not** go through Curation.
 The gate applies when the `pipconf` secret points at the curated JFrog repo,
 as it always does in CI.
+
+## The sample application
+
+The **Restaurant Finder Agent** is a [Strands Agents](https://github.com/strands-agents/sdk-python)
+agent backed by an Amazon Bedrock model. It finds restaurants, checks the
+weather for outdoor dining, gives directions, and translates menu items, using
+free public APIs that need no API keys:
+
+| Tool | Data source |
+|---|---|
+| `find_restaurants` | OpenStreetMap Overpass (falls back to built-in sample data if unreachable) |
+| `get_weather` | wttr.in |
+| `get_directions` | OSRM, with Nominatim geocoding |
+| `translate_menu_item` | the agent's model (no external API) |
+
+### Run it without a container
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt      # Python 3.11+
+
+python main.py                       # interactive chat in the terminal
+python app.py                        # HTTP API on port 8080
+```
+
+### HTTP API
+
+| Method | Path | Needs Bedrock | Description |
+|---|---|---|---|
+| GET | `/` | no | Service info |
+| GET | `/health` | no | Health check |
+| POST | `/restaurants` | no | `{"city": "Barcelona", "cuisine": "sushi", "limit": 5}` |
+| GET | `/weather/{city}` | no | Current weather and an outdoor-dining hint |
+| POST | `/directions?from_place=...&to_place=...` | no | Walking and driving distance and time |
+| POST | `/chat` | yes | `{"message": "Find sushi in Barcelona and check the weather"}` |
+
+```bash
+curl -s -X POST localhost:8080/chat -H 'content-type: application/json' \
+  -d '{"message":"Find me a good sushi place in Barcelona and tell me the weather there"}'
+```
+
+### Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-4-20250514-v1:0` | Bedrock model or inference profile |
+| `AWS_REGION` | `us-east-1` | Region for Bedrock |
+| `APP_HOST` / `APP_PORT` | `0.0.0.0` / `8080` | Bind address and port for `app.py` |
+| `RESTAURANT_AGENT_USER_AGENT` | sample identifier | User-Agent sent to the public APIs; set your own |
+
+`/chat` and `main.py` need AWS credentials allowed to call
+`bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, with model
+access enabled for the chosen model. The public APIs have usage limits;
+Nominatim allows about one request per second.
+
+The API has no authentication. Keep it on your machine or a private network,
+or put authentication in front of it before exposing it.
+
+### Relation to the real application
+
+`requirements.txt` is the real application's dependency set, pinned from a
+build in which Curation approved every version. That includes
+`bedrock-agentcore`, which the real application uses for its Amazon Bedrock
+AgentCore deployment. This sample stops at pushing the image to Amazon ECR and
+does not include the AgentCore deployment.
 
 ## Notes
 

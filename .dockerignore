@@ -1,0 +1,16 @@
+# Only the app and its requirements go into the build context.
+.git
+.gitignore
+.agents
+.kiro
+__pycache__
+*.pyc
+*.pyo
+.env
+*.png
+*.drawio
+*.md
+build.sh
+buildspec.yml
+scripts
+requirements-broken.txt
