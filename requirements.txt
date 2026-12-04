@@ -37,7 +37,7 @@ python-multipart==0.0.32
 requests==2.34.2
 geopy==2.5.0
 geographiclib==2.1
-urllib3==2.7.0
+urllib3==2.8.0
 certifi==2026.6.17
 idna==3.18
 charset-normalizer==3.4.9
