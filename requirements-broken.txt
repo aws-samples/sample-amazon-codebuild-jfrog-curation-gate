@@ -59,7 +59,7 @@ httpx==0.28.1
 httpcore==1.0.9
 httpx-sse==0.4.3
 python-dateutil==2.9.0.post0
-mcp==1.28.1
+mcp==1.30.0
 sse-starlette==3.4.5
 anyio==4.14.2
 click==8.4.2
